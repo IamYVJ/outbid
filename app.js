@@ -11,6 +11,9 @@
   const REVEAL_MS = 6000;
   const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const PREFIX = 'outbid-';
+  // Bump on any change to rules or the host/client messages, so mismatched players are told to refresh.
+  const VERSION = '2026-11-21.1';
+  const REFRESH_MSG = 'Game version mismatch. Refresh the page (Ctrl+Shift+R) and try again.';
 
   const S = { role: null, myId: null, snap: null, code: '', online: false, peer: null, hostConn: null, countdownEnd: 0 };
   let host = null; // only populated on the host
@@ -144,12 +147,13 @@
     conn.on('data', m => {
       if (!m || typeof m !== 'object') return;
       if (m.t === 'join') {
+        if (m.v !== VERSION) { conn.send({ t: 'reject', reason: REFRESH_MSG }); return setTimeout(() => conn.close(), 300); }
         if (host.phase !== 'lobby') { conn.send({ t: 'reject', reason: 'Game already in progress.' }); return setTimeout(() => conn.close(), 300); }
         if (host.players.length >= MAX_PLAYERS) { conn.send({ t: 'reject', reason: 'Room is full.' }); return setTimeout(() => conn.close(), 300); }
         const id = 'c' + (++host.seq);
         conn._pid = id; host.conns[id] = conn;
         addPlayer({ id, name: String(m.name || 'Player').slice(0, 14) });
-        conn.send({ t: 'welcome', id });
+        conn.send({ t: 'welcome', id, v: VERSION });
         hostBroadcast();
       } else if (m.t === 'bid' && conn._pid) {
         hostOnBid(conn._pid, m.amount);
@@ -202,9 +206,9 @@
       const conn = peer.connect(PREFIX + code, { reliable: true });
       S.hostConn = conn;
       const timeout = setTimeout(() => { if (!S.snap) fail('Could not reach the room.'); }, 12000);
-      conn.on('open', () => conn.send({ t: 'join', name: myName() }));
+      conn.on('open', () => conn.send({ t: 'join', name: myName(), v: VERSION }));
       conn.on('data', m => {
-        if (m.t === 'welcome') S.myId = m.id;
+        if (m.t === 'welcome') { if (m.v !== VERSION) return fail(REFRESH_MSG); S.myId = m.id; }
         else if (m.t === 'reject') fail(m.reason);
         else if (m.t === 'snap') { clearTimeout(timeout); applySnap(m.snap); }
       });
