@@ -1,0 +1,10 @@
+{
+  "name": "outbid",
+  "private": true,
+  "description": "OUTBID: a peer-to-peer simultaneous bidding game",
+  "scripts": {
+    "test": "node engine.test.js",
+    "start": "node serve.js"
+  },
+  "license": "MIT"
+}
