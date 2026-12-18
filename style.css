@@ -73,7 +73,7 @@ input::placeholder{color:#5b6a60}
 .plist button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px}
 .plist button:hover{color:var(--warn)}
 .host-only{display:flex;flex-direction:column;gap:14px}
-.cfg-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.cfg-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
 .cfg-summary{font-family:var(--mono);font-size:12px;color:var(--muted);margin:0}
 .toggle{display:flex;align-items:flex-start;gap:12px;cursor:pointer;font-size:15px}
 .toggle input{width:20px;height:20px;padding:0;flex:none;margin:2px 0 0;accent-color:var(--accent)}
@@ -147,3 +147,4 @@ td.w{color:var(--accent);font-weight:700}
 .visitor-count{color:var(--text)}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--surface-2);border:1px solid var(--border);color:var(--text);font-family:var(--mono);font-size:12px;padding:10px 18px;border-radius:99px;z-index:40;max-width:90vw}
 @media(max-width:520px){.cfg-grid{grid-template-columns:1fr}}
+.hint{text-align:center;color:var(--muted);font-family:var(--mono);font-size:11px;letter-spacing:.08em}
