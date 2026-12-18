@@ -61,6 +61,7 @@
           <label class="field"><span>Starting volume (V)</span><input type="number" id="cfg-V" min="1" max="10000" value="100"></label>
           <label class="field"><span>Maximum rounds (X)</span><input type="number" id="cfg-X" min="1" max="50" value="7"></label>
           <label class="field"><span>Target wins (Y)</span><input type="number" id="cfg-Y" min="1" max="50" value="4"></label>
+          <label class="field"><span>Bid timer (seconds, 0 = off)</span><input type="number" id="cfg-T" min="0" max="600" value="0"></label>
         </div>
         <label class="toggle"><input type="checkbox" id="cfg-tie"><span>Replay the round on a tied top bid <small>(off: nobody wins the round; bids are paid either way)</small></span></label>
         <label class="toggle"><input type="checkbox" id="cfg-hide"><span>Hide opponents' volume <small>(track it yourself from the revealed bids)</small></span></label>
@@ -101,6 +102,7 @@
 <!-- GAME OVER -->
 <div class="modal hidden" id="modal-over">
   <div class="modal-card wide">
+    <button class="x" id="over-close" aria-label="Close and look at the table">&times;</button>
     <h2 id="over-title"></h2>
     <p class="muted" id="over-sub"></p>
     <div class="log-scroll"><table id="over-table"></table></div>
@@ -135,8 +137,8 @@
     </ul>
     <h3>Each round</h3>
     <ol>
-      <li><b>Choose</b> — everyone secretly picks a whole-number bid, 0 up to their remaining volume.</li>
-      <li><b>Reveal</b> — all bids are shown at once.</li>
+      <li><b>Choose</b> — everyone secretly picks a whole-number bid, 0 up to their remaining volume. If the host set a bid timer, anyone who hasn't locked in when it runs out bids 0.</li>
+      <li><b>Reveal</b> — all bids are shown at once. Bids are sealed with a cryptographic hash, so not even the host can see them early.</li>
       <li><b>Winner</b> — the highest bid above zero wins. If two or more players tie for the highest bid, nobody wins (or, if the host enabled it, the round is replayed under the same round number; bids are still paid). Zero never wins.</li>
       <li><b>Deduct</b> — every player loses exactly what they bid.</li>
       <li><b>Continue</b> — until someone has Y wins or X rounds have been played.</li>
@@ -201,7 +203,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="vendor/peerjs.min.js"></script>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 

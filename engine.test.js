@@ -63,8 +63,6 @@ for (let g = 0; g < 500; g++) {
     st = E.resolveRound(st, bids);
   }
 }
-console.log('engine tests passed');
-
 // tie rule: rerun replays the same round, bids still paid, zero-ties never rerun
 {
   const cf = { V: 100, X: 3, Y: 2, tieRule: 'rerun' };
@@ -77,5 +75,54 @@ console.log('engine tests passed');
   let d2 = E.createGame(P(2), { V: 10, X: 1, Y: 1, tieRule: 'none' });
   d2 = E.resolveRound(d2, { p0: 5, p1: 5 });
   assert.ok(d2.over && d2.draw);
-  console.log('tie rule tests passed');
 }
+
+// clampBid ignores non-number payloads (e.g. true, arrays, objects from a misbehaving peer)
+assert.strictEqual(E.clampBid(true, 50), 0);
+assert.strictEqual(E.clampBid([5], 50), 0);
+assert.strictEqual(E.clampBid('7', 50), 7);
+
+// bid timer validation
+assert.ok(E.validateConfig({ V: 100, X: 3, Y: 2, bidSeconds: -1 }, 2));
+assert.ok(E.validateConfig({ V: 100, X: 3, Y: 2, bidSeconds: 601 }, 2));
+assert.strictEqual(E.validateConfig({ V: 100, X: 3, Y: 2, bidSeconds: 30 }, 2), null);
+assert.strictEqual(E.createGame(P(2), { V: 100, X: 3, Y: 2, bidSeconds: 30 }).config.bidSeconds, 30);
+
+// bots: never bid more than the richest opponent + 1
+{
+  let g = E.createGame(P(3), cfg);
+  g.players[1].volume = 10; g.players[2].volume = 4;
+  for (let i = 0; i < 200; i++) assert.ok(E.botBid(g, 'p0', 'bold') <= 11);
+}
+// bots: in the final round, needing one win, they spend what it takes
+{
+  let g = E.createGame(P(2), { V: 100, X: 3, Y: 2 });
+  g.round = 3; g.players[0].wins = 1; g.players[0].volume = 50; g.players[1].volume = 30;
+  for (const st of ['cautious', 'mixed', 'bold']) assert.strictEqual(E.botBid(g, 'p0', st), 31);
+}
+// bots: hopeless and nobody else can win either -> keep volume
+{
+  let g = E.createGame(P(2), { V: 100, X: 3, Y: 3 });
+  g.round = 2; g.players[0].wins = 0; g.players[1].wins = 0;
+  for (let i = 0; i < 50; i++) assert.strictEqual(E.botBid(g, 'p0', 'bold'), 0);
+}
+// bots: must win every remaining round -> never gamble on a zero bid
+{
+  let g = E.createGame(P(2), { V: 100, X: 4, Y: 2 });
+  g.round = 3; // 2 rounds left, 2 wins needed
+  for (let i = 0; i < 100; i++) assert.ok(E.botBid(g, 'p0', 'cautious') > 0);
+}
+
+// commitment text binds turn, player and bid
+assert.notStrictEqual(E.commitText(1, 'p0', 5, 'abc'), E.commitText(2, 'p0', 5, 'abc'));
+assert.notStrictEqual(E.commitText(1, 'p0', 5, 'abc'), E.commitText(1, 'p1', 5, 'abc'));
+
+// sha256 matches Node's implementation
+{
+  const crypto = require('crypto');
+  const samples = ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'a'.repeat(1000), 'héllo ✓'];
+  for (let i = 0; i < 200; i++) samples.push(crypto.randomBytes(1 + (i % 130)).toString('base64'));
+  for (const m of samples) assert.strictEqual(E.sha256(m), crypto.createHash('sha256').update(m).digest('hex'));
+}
+
+console.log('engine tests passed');
