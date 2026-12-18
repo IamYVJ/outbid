@@ -17,12 +17,15 @@
   const REVEAL_MS = 6000;        // pause on the result before the next round
   const OPEN_WAIT_MS = 10000;    // how long the host waits for sealed bids to be opened
   const JOIN_TIMEOUT_MS = 12000;
-  const REJOIN_ATTEMPTS = 3;
+  const REJOIN_ATTEMPTS = 8;      // ~40s of retries: long enough for a host to refresh and restore the room
+  const HOST_GRACE_MS = 20000;   // after the host restores a room, how long to wait for players to reconnect
+  const HOST_SAVE_MAX_AGE_MS = 30 * 60 * 1000;
+  const HOST_KEY = 'outbid-host';
   const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const PREFIX = 'outbid-';
   const SEAT_KEY = 'outbid-seat';
   // Bump on any change to rules or the host/client messages, so mismatched players are told to refresh.
-  const VERSION = '2026-12-18.1';
+  const VERSION = '2026-12-18.2';
   const REFRESH_MSG = 'Game version mismatch. Refresh the page (Ctrl+Shift+R) and try again.';
 
   // `session` increments on every join/leave so stale network callbacks from an earlier attempt do nothing.
@@ -73,9 +76,27 @@
     return {
       phase: 'lobby', hideVolume: false, config: { V: 100, X: 7, Y: 4, bidSeconds: 0 }, players: [], game: null,
       commits: {}, reveals: {}, last: null, nextAt: 0, bidDeadline: 0, token: 0, seq: 0,
-      nextTimer: null, bidTimer: null, openTimer: null, conns: {}
+      nextTimer: null, bidTimer: null, openTimer: null, graceTimer: null, graceUntil: 0, conns: {}
     };
   }
+  /** A player who isn't connected and isn't expected back soon: their bid counts as 0 and nobody waits for them. */
+  const away = p => !p.connected && Date.now() >= host.graceUntil;
+
+  /* The host keeps the whole room in sessionStorage, so a refresh of the host's tab restores it. */
+  const SAVED_FIELDS = ['phase', 'hideVolume', 'config', 'players', 'game', 'commits', 'reveals', 'last', 'nextAt', 'bidDeadline', 'seq'];
+  function saveHost() {
+    if (!host) return;
+    const data = { v: VERSION, savedAt: Date.now(), code: S.code, online: S.online };
+    for (const k of SAVED_FIELDS) data[k] = host[k];
+    try { sessionStorage.setItem(HOST_KEY, JSON.stringify(data)); } catch (e) {}
+  }
+  function loadHostSave() {
+    try {
+      const d = JSON.parse(sessionStorage.getItem(HOST_KEY));
+      return d && d.v === VERSION && Date.now() - d.savedAt < HOST_SAVE_MAX_AGE_MS ? d : null;
+    } catch (e) { return null; }
+  }
+  function clearHostSave() { try { sessionStorage.removeItem(HOST_KEY); } catch (e) {} }
   const turnNo = () => host.game ? host.game.history.length : 0;
   function freeColor() { return COLORS.find(c => !host.players.some(p => p.color === c)) || COLORS[0]; }
   function uniqueName(raw) {
@@ -138,6 +159,7 @@
   function hostBroadcast() {
     for (const c of Object.values(host.conns)) if (c.open && c._pid) c.send({ t: 'snap', snap: snapshot(c._pid) });
     applySnap(snapshot('h'));
+    saveHost();
   }
   function clearHostTimers() { clearTimeout(host.nextTimer); clearTimeout(host.bidTimer); clearTimeout(host.openTimer); }
   function hostStart() {
@@ -153,8 +175,15 @@
   function beginBidding() {
     clearHostTimers();
     host.phase = 'bidding'; host.commits = {}; host.reveals = {}; host.token++;
+    const secs = host.game.config.bidSeconds;
+    host.bidDeadline = secs ? Date.now() + secs * 1000 : 0;
+    armBidding();
+    hostBroadcast();
+  }
+  /** Start the bots thinking and the bid timer for the current turn (also used when a room is restored). */
+  function armBidding() {
     const token = host.token, turn = turnNo();
-    for (const p of host.players.filter(p => p.bot)) {
+    for (const p of host.players.filter(p => p.bot && host.commits[p.id] === undefined)) {
       setTimeout(() => {
         if (host && host.phase === 'bidding' && host.token === token) {
           const s = seal(turn, p.id, E.botBid(host.game, p.id, p.style));
@@ -163,10 +192,7 @@
         }
       }, 800 + Math.random() * 2200);
     }
-    const secs = host.game.config.bidSeconds;
-    host.bidDeadline = secs ? Date.now() + secs * 1000 : 0;
-    if (secs) host.bidTimer = setTimeout(() => { if (host && host.phase === 'bidding' && host.token === token) startOpening(); }, secs * 1000);
-    hostBroadcast();
+    if (host.bidDeadline) host.bidTimer = setTimeout(() => { if (host && host.phase === 'bidding' && host.token === token) startOpening(); }, Math.max(0, host.bidDeadline - Date.now()));
   }
   /** A player (or the host itself) seals a bid. Bots and the host also hand over the opening right away. */
   function hostOnCommit(id, turn, hash, opening) {
@@ -178,15 +204,19 @@
   }
   function checkAllLocked() {
     if (host.phase !== 'bidding') return;
-    if (host.players.every(p => !p.connected || host.commits[p.id] !== undefined)) startOpening();
+    if (host.players.every(p => away(p) || host.commits[p.id] !== undefined)) startOpening();
   }
   /** Everyone is locked in (or time ran out): ask players to open their sealed bids. */
   function startOpening() {
     clearTimeout(host.bidTimer);
     host.phase = 'opening'; host.bidDeadline = 0;
     const token = host.token;
-    host.openTimer = setTimeout(() => { if (host && host.phase === 'opening' && host.token === token) reveal(); }, OPEN_WAIT_MS);
+    armOpening(token);
     hostBroadcast(); checkAllOpened();
+  }
+  function armOpening(token) {
+    const wait = OPEN_WAIT_MS + Math.max(0, host.graceUntil - Date.now());
+    host.openTimer = setTimeout(() => { if (host && host.phase === 'opening' && host.token === token) reveal(); }, wait);
   }
   function hostOnOpen(id, turn, amount, salt) {
     if (!host || host.phase !== 'opening' || turn !== turnNo() || host.reveals[id] || typeof salt !== 'string') return;
@@ -197,7 +227,7 @@
   }
   function checkAllOpened() {
     if (host.phase !== 'opening') return;
-    const waiting = Object.keys(host.commits).some(id => !host.reveals[id] && (host.players.find(p => p.id === id) || {}).connected);
+    const waiting = Object.keys(host.commits).some(id => { const p = host.players.find(x => x.id === id); return !host.reveals[id] && p && !away(p); });
     if (!waiting) reveal();
   }
   function reveal() {
@@ -277,26 +307,64 @@
     S.session++;
     host = newHost(); S.role = 'host'; S.online = online; S.myId = 'h';
     addPlayer({ id: 'h', name: myName() });
-    if (!online) { S.code = ''; addBot(); addBot(); show('lobby'); hostBroadcast(); return; }
+    if (!online) { S.code = ''; addBot(); addBot(); setRoomUrl('', true); show('lobby'); hostBroadcast(); return; }
     if (!window.Peer) { leave(); return toast('Could not load the networking library (are you online?)'); }
+    const newCode = () => Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+    // A taken code just means picking another one.
+    openHostPeer(newCode, attempt => attempt < 5, code => { S.code = code; setRoomUrl(code); show('lobby'); hostBroadcast(); });
+  }
+  /** Register the room code with the broker. `pick(attempt)` gives the code to try; `again(attempt)` says whether a taken code is retried. */
+  function openHostPeer(pick, again, onOpen, delay = 0) {
     const session = S.session;
-    const tryOpen = (attempt) => {
-      const code = Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+    const tryOpen = attempt => {
+      const code = pick(attempt);
       const peer = new Peer(PREFIX + code);
       peer.on('open', () => {
         if (S.session !== session) return peer.destroy();
-        S.peer = peer; S.code = code; setRoomUrl(code); show('lobby'); hostBroadcast();
+        S.peer = peer; onOpen(code);
       });
       peer.on('connection', hostAccept);
       peer.on('error', err => {
         if (S.session !== session) return;
-        if (err.type === 'unavailable-id' && attempt < 5) { peer.destroy(); return tryOpen(attempt + 1); }
-        toast('Network error: ' + (err.type || err.message));
+        if (err.type === 'unavailable-id' && !S.peer && again(attempt)) { peer.destroy(); return setTimeout(() => { if (S.session === session) tryOpen(attempt + 1); }, delay); }
+        toast('Network error: ' + (err.type || err.message), 4000);
         if (!S.peer) leave();
       });
       peer.on('disconnected', () => { if (S.session === session) try { peer.reconnect(); } catch (e) {} });
     };
     tryOpen(0);
+  }
+  /** Bring a room back after the host's tab was refreshed. Players reconnect to the same code and retake their seats. */
+  function resumeHost(saved) {
+    S.session++;
+    host = newHost();
+    for (const k of SAVED_FIELDS) if (saved[k] !== undefined) host[k] = saved[k];
+    for (const p of host.players) if (!p.bot && p.id !== 'h') p.connected = false;
+    S.role = 'host'; S.online = !!saved.online; S.myId = 'h'; S.code = saved.online ? saved.code : '';
+    host.graceUntil = Date.now() + HOST_GRACE_MS;
+    if (host.reveals.h) { ui.myLocked = host.reveals.h.amount; ui.sentTurn = turnNo(); }
+    // Restart whatever was running, giving reconnecting players time to come back first.
+    host.token++;
+    const token = host.token;
+    if (host.phase === 'bidding') {
+      if (host.bidDeadline) host.bidDeadline = Math.max(host.bidDeadline, host.graceUntil);
+      armBidding();
+    } else if (host.phase === 'opening') armOpening(token);
+    else if (host.phase === 'reveal') { host.nextAt = Math.max(host.nextAt, Date.now() + 3000); host.nextTimer = setTimeout(hostNext, host.nextAt - Date.now()); }
+    const session = S.session;
+    host.graceTimer = setTimeout(() => {
+      if (!host || S.session !== session) return;
+      host.graceUntil = 0;
+      if (host.phase === 'lobby') host.players = host.players.filter(p => p.connected);
+      hostBroadcast();
+      if (host.phase === 'bidding') checkAllLocked();
+      else if (host.phase === 'opening') checkAllOpened();
+    }, HOST_GRACE_MS);
+    if (!S.online) { setRoomUrl('', true); hostBroadcast(); return; }
+    hostBroadcast();
+    if (!window.Peer) { leave(); return toast('Could not load the networking library (are you online?)'); }
+    // The broker can hold on to the old connection's code for a few seconds after a refresh: keep trying.
+    openHostPeer(() => saved.code, attempt => attempt < 20, () => { setRoomUrl(saved.code); toast('Room restored. Players are reconnecting…', 4000); hostBroadcast(); }, 1500);
   }
 
   /* ---------- CLIENT ---------- */
@@ -314,22 +382,23 @@
     const peer = new Peer();
     S.peer = peer;
     const live = () => S.session === session;
-    // Lost a connection we had: try to take the seat back a few times before giving up.
+    // Had a seat (connection lost, or the host is refreshing): keep trying to take it back before giving up.
+    const hadSeat = () => !!(S.myId || seat);
     const retry = msg => {
       if (!live()) return;
-      if (S.myId && attempt < REJOIN_ATTEMPTS) {
-        toast('Connection lost. Reconnecting…', 2500);
+      if (hadSeat() && attempt < REJOIN_ATTEMPTS) {
+        toast('Lost the host. Reconnecting…', 3000);
         teardown();
         const waitSession = ++S.session;
-        setTimeout(() => { if (S.session === waitSession) joinRoom(code, attempt + 1); }, 1500);
+        setTimeout(() => { if (S.session === waitSession) joinRoom(code, attempt + 1); }, Math.min(5000, 1500 * (attempt + 1)));
       } else fail(msg);
     };
     const fail = msg => { if (!live()) return; toast(msg, 4000); leave(); };
-    S.joinTimer = setTimeout(() => { if (live() && !S.snap) (attempt ? fail('Could not reconnect to the room.') : fail('Could not reach the room.')); }, JOIN_TIMEOUT_MS);
+    S.joinTimer = setTimeout(() => { if (live() && !S.snap) retry(hadSeat() ? 'Could not reconnect to the room.' : 'Could not reach the room.'); }, JOIN_TIMEOUT_MS);
     peer.on('error', err => {
       if (!live()) return;
-      if (err.type === 'peer-unavailable') return attempt ? fail('The host has left the game.') : fail('No room with that code.');
-      fail('Network error: ' + (err.type || err.message));
+      if (err.type === 'peer-unavailable') return retry(hadSeat() ? 'The host has left the game.' : 'No room with that code.');
+      retry('Network error: ' + (err.type || err.message));
     });
     peer.on('open', () => {
       if (!live()) return;
@@ -341,7 +410,7 @@
         if (m.t === 'welcome') {
           if (m.v !== VERSION) return fail(REFRESH_MSG);
           if (seat && seat.id !== m.id) { ui.pending = null; ui.myLocked = null; } // got a new seat, not the old one
-          S.myId = m.id; attempt = 0; ui.sentTurn = -1;
+          S.myId = m.id; attempt = 0; ui.sentTurn = -1; ui.opened = -1;
           saveSeat({ code, id: m.id, secret: m.secret, pending: ui.pending });
           setRoomUrl(code);
         } else if (m.t === 'reject') { saveSeat(null); fail(m.reason); }
@@ -393,21 +462,22 @@
     return true;
   }
 
-  function setRoomUrl(code) { history.replaceState(null, '', location.pathname + (code ? '?room=' + code : '')); }
+  function setRoomUrl(code, solo) { history.replaceState(null, '', location.pathname + (code ? '?room=' + code : solo ? '?solo' : '')); }
   /** Drop the network side of the current session without touching the screen. */
   function teardown() {
     clearTimeout(S.joinTimer);
-    if (host) { clearHostTimers(); host.token++; for (const c of Object.values(host.conns)) try { c._pid = null; c.close(); } catch (e) {} }
+    if (host) { clearHostTimers(); clearTimeout(host.graceTimer); host.token++; for (const c of Object.values(host.conns)) try { c._pid = null; c.close(); } catch (e) {} }
     host = null;
     const peer = S.peer; S.peer = null; S.hostConn = null;
     S.role = null; S.snap = null;
     if (peer) try { peer.destroy(); } catch (e) {}
   }
   function leave() {
-    const wasClient = S.role === 'client';
+    const wasClient = S.role === 'client', wasHost = S.role === 'host';
     S.session++;
     teardown();
     if (wasClient) saveSeat(null);
+    if (wasHost) clearHostSave();
     S.myId = null; S.code = '';
     clearInterval(ui.timer);
     ui = freshUi();
@@ -628,7 +698,10 @@
 
   try { $('#in-name').value = localStorage.getItem('outbid-name') || ''; } catch (e) {}
   const roomParam = (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 5);
-  if (roomParam) {
+  const savedHost = loadHostSave();
+  const params = new URLSearchParams(location.search);
+  if (savedHost && (savedHost.online ? roomParam === savedHost.code : params.has('solo'))) resumeHost(savedHost); // the host refreshed
+  else if (roomParam) {
     $('#in-code').value = roomParam;
     const seat = loadSeat();
     if (seat && seat.code === roomParam) joinRoom(roomParam); // came back after a refresh: retake the seat

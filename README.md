@@ -8,6 +8,7 @@ Peer-to-peer in the browser: the host creates a room, friends join with a 5-lett
 - **Practice vs bots** works offline.
 - Host can add bots (cautious / mixed / bold strategies), remove players in the lobby, set V, X, Y and an optional bid timer.
 - A player who drops out mid-game gets their seat back by refreshing the page (or automatically, if the connection blips).
+- If the host refreshes, the room comes back with the same code and game state, and players reconnect automatically. The host's tab keeps the game for 30 minutes; pressing Leave ends the room.
 
 ## Files
 
